@@ -1,4 +1,3 @@
-
 name: Build Moyna APK
 on:
   workflow_dispatch:
@@ -33,8 +32,8 @@ jobs:
                   applicationId 'com.moyna.ai'
                   minSdk 24
                   targetSdk 34
-                  versionCode 2
-                  versionName '2.0'
+                  versionCode 3
+                  versionName '3.0'
               }
               compileOptions { encoding 'UTF-8' }
           }
@@ -42,12 +41,14 @@ jobs:
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <uses-permission android:name="android.permission.RECORD_AUDIO"/>
             <queries>
               <intent>
                 <action android:name="android.intent.action.MAIN"/>
                 <category android:name="android.intent.category.LAUNCHER"/>
               </intent>
               <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
+              <intent><action android:name="android.speech.RecognitionService"/></intent>
             </queries>
             <application android:label="ময়না এআই"
                 android:theme="@android:style/Theme.Material.NoActionBar">
@@ -64,6 +65,7 @@ jobs:
           cat > app/src/main/java/com/moyna/ai/MainActivity.java <<'EOF'
           package com.moyna.ai;
 
+          import android.Manifest;
           import android.app.Activity;
           import android.content.Context;
           import android.content.Intent;
@@ -71,23 +73,28 @@ jobs:
           import android.content.pm.ResolveInfo;
           import android.graphics.*;
           import android.os.Bundle;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.speech.RecognitionListener;
           import android.speech.RecognizerIntent;
+          import android.speech.SpeechRecognizer;
           import android.speech.tts.TextToSpeech;
           import android.view.Gravity;
           import android.view.View;
+          import android.view.WindowManager;
           import android.widget.LinearLayout;
           import android.widget.TextView;
           import java.util.ArrayList;
           import java.util.Locale;
 
-          public class MainActivity extends Activity {
-              private TextView status, title;
+          public class MainActivity extends Activity implements RecognitionListener {
+              private TextView status;
               private TextToSpeech tts;
+              private SpeechRecognizer ear;
               private Orb orb;
-
-              private static final String[] MODES = {"Jarvis", "Maya", "Friday", "Ultron", "Venom"};
-              private static final int[] COLORS = {0xFF3FC8FF, 0xFFD48CFF, 0xFFFFB02E, 0xFFFF3B5C, 0xFFB9F25C};
-              private static final float[] PITCH = {0.9f, 1.3f, 1.15f, 0.7f, 0.55f};
+              private boolean on = true, visible = false;
+              private final Handler handler = new Handler(Looper.getMainLooper());
+              private final Runnable again = () -> start();
 
               private static final String[][] NAMES = {
                   {"ইউটিউব", "youtube"}, {"ফেসবুক", "facebook"},
@@ -100,9 +107,6 @@ jobs:
 
               class Orb extends View {
                   private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-                  int color = COLORS[3];
-                  long activeUntil = 0;
-
                   Orb(Context c) { super(c); }
 
                   @Override
@@ -110,115 +114,123 @@ jobs:
                       float x = getWidth() / 2f, y = getHeight() / 2f;
                       float r = Math.min(x, y) * 0.9f;
                       long t = System.currentTimeMillis();
-                      boolean active = t < activeUntil;
-                      float beat = (float) Math.sin(t / (active ? 90.0 : 600.0));
-                      float core = r * (0.45f + (active ? 0.08f : 0.03f) * beat);
-
+                      int color = on ? 0xFFFF3B5C : 0xFF666666;
+                      float core = r * (0.45f + 0.04f * (float) Math.sin(t / 300.0));
                       p.setStyle(Paint.Style.FILL);
                       p.setShader(new RadialGradient(x, y, core,
                           new int[]{Color.WHITE, color, color & 0x00FFFFFF},
                           new float[]{0.1f, 0.55f, 1f}, Shader.TileMode.CLAMP));
                       c.drawCircle(x, y, core, p);
                       p.setShader(null);
-
                       p.setStyle(Paint.Style.STROKE);
                       p.setColor(color);
                       for (int i = 0; i < 3; i++) {
-                          float rr = r * (0.58f + i * 0.14f);
-                          float spin = (t / (active ? 6f : 25f) / (i + 1)) % 360;
+                          float rr = r * (0.6f + i * 0.17f);
+                          float spin = (t / 15f / (i + 1)) % 360;
                           if (i == 1) spin = -spin;
                           p.setStrokeWidth(r * (i == 1 ? 0.045f : 0.015f));
                           RectF box = new RectF(x - rr, y - rr, x + rr, y + rr);
                           for (int k = 0; k < 3; k++)
-                              c.drawArc(box, spin + k * 120, 70 - i * 12, false, p);
-                      }
-
-                      p.setStrokeWidth(r * 0.012f);
-                      for (int k = 0; k < 60; k++) {
-                          double a = Math.PI * 2 * k / 60;
-                          float len = r * (active ? 0.03f + 0.05f * (float) Math.abs(Math.sin(t / 120.0 + k)) : 0.02f);
-                          float in = r * 0.98f;
-                          c.drawLine(x + (float) Math.cos(a) * in, y + (float) Math.sin(a) * in,
-                                     x + (float) Math.cos(a) * (in + len), y + (float) Math.sin(a) * (in + len), p);
+                              c.drawArc(box, spin + k * 120, 70, false, p);
                       }
                       postInvalidateOnAnimation();
                   }
               }
 
-              private TextView text(String s, int size, int color) {
-                  TextView v = new TextView(this);
-                  v.setText(s);
-                  v.setTextSize(size);
-                  v.setTextColor(color);
-                  v.setGravity(Gravity.CENTER);
-                  return v;
-              }
-
               @Override
               protected void onCreate(Bundle b) {
                   super.onCreate(b);
+                  getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
                   LinearLayout root = new LinearLayout(this);
                   root.setOrientation(LinearLayout.VERTICAL);
                   root.setBackgroundColor(0xFF0E070F);
-                  root.setPadding(16, 48, 16, 48);
-
-                  title = text("ULTRON", 24, COLORS[3]);
-                  title.setTypeface(Typeface.MONOSPACE, Typeface.BOLD);
-                  root.addView(title);
 
                   orb = new Orb(this);
-                  orb.setOnClickListener(v -> listen());
+                  orb.setOnClickListener(v -> toggle());
                   root.addView(orb, new LinearLayout.LayoutParams(-1, 0, 1));
 
-                  status = text("গোলকে চাপ দিয়ে বলুন", 18, Color.WHITE);
-                  status.setPadding(16, 16, 16, 32);
+                  status = new TextView(this);
+                  status.setText("বলুন: ইউটিউব খোলো");
+                  status.setTextColor(Color.WHITE);
+                  status.setTextSize(20);
+                  status.setGravity(Gravity.CENTER);
+                  status.setPadding(32, 32, 32, 96);
                   root.addView(status);
-
-                  LinearLayout row = new LinearLayout(this);
-                  for (int i = 0; i < MODES.length; i++) {
-                      final int n = i;
-                      TextView chip = text(MODES[i], 14, COLORS[i]);
-                      chip.setPadding(0, 32, 0, 32);
-                      chip.setOnClickListener(v -> pick(n));
-                      row.addView(chip, new LinearLayout.LayoutParams(0, -2, 1));
-                  }
-                  root.addView(row);
                   setContentView(root);
 
                   tts = new TextToSpeech(this, s -> {
                       if (s == TextToSpeech.SUCCESS) {
                           tts.setLanguage(new Locale("bn", "BD"));
-                          tts.setPitch(PITCH[3]);
+                          tts.setPitch(0.7f);
                       }
                   });
+                  ear = SpeechRecognizer.createSpeechRecognizer(this);
+                  ear.setRecognitionListener(this);
+                  if (!allowed()) requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
               }
 
-              private void pick(int n) {
-                  orb.color = COLORS[n];
-                  title.setText(MODES[n].toUpperCase(Locale.ROOT));
-                  title.setTextColor(COLORS[n]);
-                  tts.setPitch(PITCH[n]);
-                  say("আমি প্রস্তুত");
+              private boolean allowed() {
+                  return checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED;
               }
 
-              private void listen() {
+              private void toggle() {
+                  if (!allowed()) {
+                      requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO}, 2);
+                      return;
+                  }
+                  on = !on;
+                  status.setText(on ? "শুনছি…" : "থেমে আছি, গোলকে চাপ দিন");
+                  if (on) start(); else { handler.removeCallbacks(again); ear.cancel(); }
+              }
+
+              private void start() {
+                  if (!on || !visible || !allowed()) return;
                   Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
                   i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, "bn-BD");
-                  try {
-                      startActivityForResult(i, 1);
-                  } catch (Exception e) {
-                      say("এই ফোনে ভয়েস চেনার অ্যাপ নেই");
-                  }
+                  ear.startListening(i);
               }
 
-              @Override
-              protected void onActivityResult(int req, int res, Intent data) {
-                  if (req != 1) return;
-                  if (res != RESULT_OK || data == null) { say("শুনতে পাইনি"); return; }
-                  ArrayList<String> r = data.getStringArrayListExtra(RecognizerIntent.EXTRA_RESULTS);
-                  if (r != null && !r.isEmpty()) open(r.get(0));
+              private void later(int ms) {
+                  handler.removeCallbacks(again);
+                  handler.postDelayed(again, ms);
               }
+
+              @Override protected void onResume() { super.onResume(); visible = true; later(500); }
+
+              @Override protected void onPause() {
+                  super.onPause();
+                  visible = false;
+                  handler.removeCallbacks(again);
+                  ear.cancel();
+              }
+
+              @Override public void onResults(Bundle b) {
+                  ArrayList<String> r = b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);
+                  int wait = 500;
+                  if (r != null && !r.isEmpty()) {
+                      String s = r.get(0);
+                      status.setText("শুনেছি: " + s);
+                      if (s.contains("খোল") || s.contains("ওপেন") || s.contains("চালু")) {
+                          open(s);
+                          wait = 2500;
+                      }
+                  }
+                  later(wait);
+              }
+
+              @Override public void onError(int e) {
+                  if (e == SpeechRecognizer.ERROR_RECOGNIZER_BUSY) ear.cancel();
+                  later(1000);
+              }
+
+              @Override public void onReadyForSpeech(Bundle b) {}
+              @Override public void onBeginningOfSpeech() {}
+              @Override public void onRmsChanged(float v) {}
+              @Override public void onBufferReceived(byte[] b) {}
+              @Override public void onEndOfSpeech() {}
+              @Override public void onPartialResults(Bundle b) {}
+              @Override public void onEvent(int t, Bundle b) {}
 
               private static String clean(String s) {
                   return s.toLowerCase(Locale.ROOT).replace(" ", "");
@@ -238,10 +250,7 @@ jobs:
                           len = label.length();
                       }
                   }
-                  if (best == null) {
-                      say("অ্যাপটি খুঁজে পাইনি: " + spoken);
-                      return;
-                  }
+                  if (best == null) { say("অ্যাপটি খুঁজে পাইনি"); return; }
                   Intent go = pm.getLaunchIntentForPackage(best.activityInfo.packageName);
                   if (go != null) {
                       say(best.loadLabel(pm) + " খুলছি");
@@ -251,12 +260,12 @@ jobs:
 
               private void say(String t) {
                   status.setText(t);
-                  orb.activeUntil = System.currentTimeMillis() + 2500;
                   tts.speak(t, TextToSpeech.QUEUE_FLUSH, null, "m");
               }
 
               @Override
               protected void onDestroy() {
+                  ear.destroy();
                   tts.shutdown();
                   super.onDestroy();
               }
